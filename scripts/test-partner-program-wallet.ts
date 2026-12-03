@@ -20,6 +20,21 @@ const ids = {
 const STORE = 9001;
 const OTHER_STORE = 9002;
 
+
+// Date relative al mese corrente (Roma): P = mese scorso, P2 = due mesi fa, CUR = mese in corso.
+function monthStart(offset: number) {
+  const [y, m] = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Rome", year: "numeric", month: "2-digit" })
+    .format(new Date()).split("-").map(Number);
+  const t = y * 12 + (m - 1) + offset;
+  return `${Math.floor(t / 12)}-${String((t % 12) + 1).padStart(2, "0")}-01`;
+}
+function lastDay(monthStartIso: string) {
+  const [y, m] = monthStartIso.split("-").map(Number);
+  return new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
+}
+const P2 = monthStart(-2), P = monthStart(-1), CUR = monthStart(0), NEXT = monthStart(1);
+const day = (ms: string, d: number, time = "10:00:00Z") => `${ms.slice(0, 8)}${String(d).padStart(2, "0")}T${time}`;
+
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
 }
@@ -82,7 +97,7 @@ async function main() {
     WHERE id = ${TEST_IDS.normalRetailer}`;
   // Altri test locali possono troncare in cascata: la riga unica va garantita.
   await sql`INSERT INTO partner_program_settings (id, billing_company_id) VALUES (1, ${TEST_IDS.originCompany}) ON CONFLICT (id) DO NOTHING`;
-  await sql`UPDATE partner_program_settings SET import_start_date = '2026-09-01', credit_vat_rate = 10, contribution_vat_rate = 10 WHERE id = 1`;
+  await sql`UPDATE partner_program_settings SET import_start_date = ${P2}, credit_vat_rate = 10, contribution_vat_rate = 10 WHERE id = 1`;
   await sql`INSERT INTO auth.users (id, email) VALUES (${ids.portalUser}, 'partner-wallet@local.invalid')`;
   await sql`UPDATE users SET name = 'Test Partner', role = 'retailer_admin', "retailerId" = ${TEST_IDS.normalRetailer} WHERE id = ${ids.portalUser}`;
 
@@ -105,13 +120,13 @@ async function main() {
     label: null, campaign_key: null, purchase_gross: "0", discount_gross: "0", credit_gross: "0", contribution_gross: "0", cancelled_at: null, ...o,
   });
   const octEvents = [
-    ev({ source: "coupon", source_id: 1, store_id: STORE, occurred_at: "2026-10-10T10:00:00+02:00", label: "BF30", purchase_gross: "100", discount_gross: "30", credit_gross: "15" }),
-    ev({ source: "card_purchase", source_id: 10, store_id: STORE, occurred_at: "2026-10-11T10:00:00+02:00", purchase_gross: "100", contribution_gross: "2.50" }),
-    ev({ source: "card_voucher", source_id: 11, store_id: STORE, occurred_at: "2026-10-31T23:30:00+01:00", discount_gross: "5", credit_gross: "5" }),
-    ev({ source: "coupon", source_id: 2, store_id: STORE, occurred_at: "2026-10-12T10:00:00+02:00", purchase_gross: "50", discount_gross: "10", credit_gross: "5", cancelled_at: "2026-10-12T11:00:00+02:00" }),
-    ev({ source: "coupon", source_id: 3, store_id: OTHER_STORE, occurred_at: "2026-10-13T10:00:00+02:00", purchase_gross: "40", discount_gross: "8", credit_gross: "4" }),
-    ev({ source: "coupon", source_id: 4, store_id: STORE, occurred_at: "2026-11-01T00:30:00+01:00", purchase_gross: "20", discount_gross: "6", credit_gross: "3" }),
-    ev({ source: "coupon", source_id: 5, store_id: STORE, occurred_at: "2026-09-15T10:00:00+02:00", purchase_gross: "60", discount_gross: "12", credit_gross: "6" }),
+    ev({ source: "coupon", source_id: 1, store_id: STORE, occurred_at: day(P, 10), label: "BF30", purchase_gross: "100", discount_gross: "30", credit_gross: "15" }),
+    ev({ source: "card_purchase", source_id: 10, store_id: STORE, occurred_at: day(P, 11), purchase_gross: "100", contribution_gross: "2.50" }),
+    ev({ source: "card_voucher", source_id: 11, store_id: STORE, occurred_at: `${lastDay(P)}T21:30:00Z`, discount_gross: "5", credit_gross: "5" }),
+    ev({ source: "coupon", source_id: 2, store_id: STORE, occurred_at: day(P, 12), purchase_gross: "50", discount_gross: "10", credit_gross: "5", cancelled_at: day(P, 12, "11:00:00Z") }),
+    ev({ source: "coupon", source_id: 3, store_id: OTHER_STORE, occurred_at: day(P, 13), purchase_gross: "40", discount_gross: "8", credit_gross: "4" }),
+    ev({ source: "coupon", source_id: 4, store_id: STORE, occurred_at: day(CUR, 1, "00:30:00Z"), purchase_gross: "20", discount_gross: "6", credit_gross: "3" }),
+    ev({ source: "coupon", source_id: 5, store_id: STORE, occurred_at: day(P2, 15), purchase_gross: "60", discount_gross: "12", credit_gross: "6" }),
   ];
   const payload = { ok: true, stores: [{ store_id: STORE, name: "Point Test" }, { store_id: OTHER_STORE, name: "Altro negozio" }], events: octEvents };
   const fetcher = async () => payload;
@@ -123,15 +138,16 @@ async function main() {
 
   // ── T2: chiusura ottobre (il 31/10 23:30 a Roma è ottobre) ──
   // Settembre viene chiuso dopo, per esercitare la rettifica tardiva.
-  const closeOct = await svc.closePartnerProgramMonth({ periodMonth: "2026-10-01" });
+  const closeOct = await svc.closePartnerProgramMonth({ periodMonth: P });
   assert(closeOct.created.length === 1, "Un solo estratto atteso (negozio abbinato)");
-  const [oct] = await sql<any[]>`SELECT * FROM partner_program_statements WHERE period_month = '2026-10-01'`;
+  const [oct] = await sql<any[]>`SELECT * FROM partner_program_statements WHERE period_month = ${P}`;
   // Ottobre include anche l'evento di settembre (non ancora assegnato) e il buono del 31/10.
   assert(oct.credit_gross === "26.00", `Credito lordo atteso 26,00 (15+5+6), trovato ${oct.credit_gross}`);
   assert(oct.contribution_gross === "2.50" && oct.contribution_net === "2.27", "Contributo 2,50 → 2,27 imponibile");
   assert(oct.credit_net === "23.64", `Credito netto atteso 23,64, trovato ${oct.credit_net}`);
-  assert(oct.valid_until.toISOString?.().slice(0, 10) === "2026-11-30" || String(oct.valid_until).startsWith("2026-11-30") || oct.valid_until === "2026-11-30", "Scadenza 30/11");
-  const reclose = await svc.closePartnerProgramMonth({ periodMonth: "2026-10-01" });
+  const validUntil = oct.valid_until instanceof Date ? oct.valid_until.toISOString().slice(0, 10) : String(oct.valid_until).slice(0, 10);
+  assert(validUntil === lastDay(CUR), `Scadenza a fine mese successivo (${lastDay(CUR)}), trovata ${validUntil}`);
+  const reclose = await svc.closePartnerProgramMonth({ periodMonth: P });
   assert(reclose.created.length === 0, "La chiusura deve essere idempotente");
   const [{ nov }] = await sql<{ nov: number }[]>`SELECT COUNT(*)::int AS nov FROM partner_program_events WHERE source_id = 4 AND statement_id IS NULL`;
   assert(nov === 1, "L'evento del 1/11 resta in maturazione");
@@ -178,14 +194,14 @@ async function main() {
   assert(snap.lines.length === 0, "Nessuna riga borsellino su un ordine successivo");
 
   // ── T7: annullamento tardivo → rettifica nel prossimo estratto ──
-  octEvents[0].cancelled_at = "2026-11-20T10:00:00+01:00";
+  octEvents[0].cancelled_at = day(CUR, 2);
   await svc.syncPartnerProgramEvents({ fetcher });
   const [late] = await sql<{ cancelled: boolean; kept: boolean }[]>`
     SELECT cancelled_at IS NOT NULL AS cancelled, statement_id IS NOT NULL AS kept FROM partner_program_events WHERE source = 'coupon' AND source_id = 1`;
   assert(late.cancelled && late.kept, "L'annullamento tardivo resta legato all'estratto chiuso");
-  const closeSep = await svc.closePartnerProgramMonth({ periodMonth: "2026-09-01" });
+  const closeSep = await svc.closePartnerProgramMonth({ periodMonth: P2 });
   assert(closeSep.created.length === 1, "Estratto di rettifica creato");
-  const [sep] = await sql<any[]>`SELECT * FROM partner_program_statements WHERE period_month = '2026-09-01'`;
+  const [sep] = await sql<any[]>`SELECT * FROM partner_program_statements WHERE period_month = ${P2}`;
   assert(sep.adjustment_gross === "-15.00" && sep.credit_net === "0.00" && sep.status === "settled", `Rettifica -15 senza credito, trovato ${sep.adjustment_gross}/${sep.credit_net}/${sep.status}`);
 
   // ── T8: mese corrente non chiudibile, scadenze ──
@@ -193,8 +209,8 @@ async function main() {
   try { await svc.closePartnerProgramMonth({ periodMonth: svc.romeMonthStart(new Date()) }); } catch { currentRejected = true; }
   assert(currentRejected, "Il mese in corso non si può chiudere");
   await sql`UPDATE partner_program_statements SET status = 'open' WHERE id = ${oct.id}`;
-  const exp = await svc.expirePartnerProgramStatements(new Date("2026-12-01T08:00:00Z"));
-  assert(exp.expired >= 1, "Estratto scaduto dopo il 30/11");
+  const exp = await svc.expirePartnerProgramStatements(new Date(`${NEXT}T08:00:00Z`));
+  assert(exp.expired >= 1, "Estratto scaduto dopo la fine del mese successivo");
 
   // ── T9: riepilogo admin e negozio non abbinato ──
   const admin = await svc.getPartnerProgramAdminOverview(db);

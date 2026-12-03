@@ -1,7 +1,7 @@
 import { Link } from "wouter";
 import DashboardLayout from "@/components/DashboardLayout";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Warehouse, ShoppingCart, ShoppingBag, Gift, ArrowRight, PackageCheck } from "lucide-react";
+import { Warehouse, ShoppingCart, ShoppingBag, Gift, ArrowRight, PackageCheck, CalendarClock } from "lucide-react";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { trpc } from "@/lib/trpc";
 import { formatEur, formatNum } from "@/components/reports";
@@ -36,6 +36,13 @@ export default function ReportsHub() {
       preview: warehouseOverview.data
         ? `Valore: ${formatEur(warehouseOverview.data.snapshot.totalValueAtCost)} · ${formatNum(warehouseOverview.data.snapshot.totalUnits)} pezzi`
         : "Caricamento...",
+    },
+    {
+      title: "Rimanenze alla data",
+      description: "Giacenze e valore a costo a una data passata, per il bilancio",
+      href: "/reports/rimanenze",
+      icon: <CalendarClock className="h-8 w-8 text-green-700" />,
+      preview: "Export per il commercialista",
     },
     {
       title: "Vendite & Ordini",

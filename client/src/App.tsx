@@ -63,6 +63,7 @@ import ProspectInvitations from "./pages/ProspectInvitations";
 import ProspectPromotions from "./pages/ProspectPromotions";
 import ReportsHub from "./pages/reports/ReportsHub";
 import WarehouseReport from "./pages/reports/WarehouseReport";
+import StockAsOfReport from "./pages/reports/StockAsOfReport";
 import SalesReport from "./pages/reports/SalesReport";
 import MarketplaceReport from "./pages/reports/MarketplaceReport";
 import PromozioniReport from "./pages/reports/PromozioniReport";
@@ -246,6 +247,9 @@ function Router() {
       </Route>
       <Route path="/reports/warehouse">
         <RequireRole allowedRoles={ADMIN_ROLES}><WarehouseReport /></RequireRole>
+      </Route>
+      <Route path="/reports/rimanenze">
+        <RequireRole allowedRoles={ADMIN_ROLES}><StockAsOfReport /></RequireRole>
       </Route>
       <Route path="/reports/sales">
         <RequireRole allowedRoles={ADMIN_ROLES}><SalesReport /></RequireRole>

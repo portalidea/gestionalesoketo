@@ -9,7 +9,7 @@ vi.mock("./db", () => ({ getDb: async () => ({ execute: mocks.execute }) }));
 vi.mock("./_core/trpc", async () => {
   const { initTRPC } = await import("@trpc/server");
   const t = initTRPC.context<{ activeCompanyId: string }>().create();
-  return { router: t.router, staffProcedure: t.procedure, adminProcedure: t.procedure };
+  return { router: t.router, staffProcedure: t.procedure, staffProcedureLongRunning: t.procedure, adminProcedure: t.procedure };
 });
 import { reportsRouter, summarizeMarketplaceCurrencies } from "./reports-router";
 

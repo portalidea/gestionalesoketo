@@ -1415,6 +1415,9 @@ export const appRouter = router({
             newQuantity,
             sourceDocumentType: 'manual_adjustment',
             sourceDocument: null,
+            // Magazzino della rettifica: serve per ricostruire le giacenze a una data.
+            fromLocationId: delta < 0 ? input.locationId : null,
+            toLocationId: delta > 0 ? input.locationId : null,
             notes: `${fullNote} (lotto ${batch.batchNumber})`,
             adjustmentReason: input.reason,
             adjustmentNote: input.notes ?? null,

@@ -14,7 +14,8 @@
  */
 import { z } from "zod";
 import { sql } from "drizzle-orm";
-import { staffProcedure, adminProcedure, router } from "./_core/trpc";
+import { staffProcedure, staffProcedureLongRunning, adminProcedure, router } from "./_core/trpc";
+import { getStockAsOf, stockAsOfToCsv } from "./services/stockAsOfService";
 import { getDb } from "./db";
 import { uuidSchema } from "../shared/schemas";
 import { EKETO_COMPANY_ID, PROMO_REFERENCE_DISCOUNT, SOKETO_COMPANY_ID } from "../shared/const";
@@ -1351,10 +1352,44 @@ const fulfillmentExceptionsRouter = router({
     }),
 });
 
+// ============= GIACENZE ALLA DATA (rimanenze per il bilancio) =============
+
+const stockAsOfInput = z.object({
+  asOfDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  deliveredByDateOrderIds: z.array(uuidSchema).max(500).default([]),
+});
+
+async function companyName(db: NonNullable<Awaited<ReturnType<typeof getDb>>>, companyId: string) {
+  const res = (await db.execute(sql`SELECT name FROM companies WHERE id = ${companyId}::uuid`)) as unknown as Array<{ name: string }>;
+  return res[0]?.name ?? "";
+}
+
+const stockAsOfRouter = router({
+  get: staffProcedureLongRunning.input(stockAsOfInput).query(async ({ input, ctx }) => {
+    const db = await getDb();
+    if (!db) throw new Error("DB non disponibile");
+    const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Rome" }).format(new Date());
+    if (input.asOfDate >= today) throw new Error("Scegli una data passata (fino a ieri)");
+    const data = await getStockAsOf(db, { companyId: ctx.activeCompanyId, ...input });
+    return { ...data, companyName: await companyName(db, ctx.activeCompanyId) };
+  }),
+  exportCsv: staffProcedureLongRunning.input(stockAsOfInput).mutation(async ({ input, ctx }) => {
+    const db = await getDb();
+    if (!db) throw new Error("DB non disponibile");
+    const data = await getStockAsOf(db, { companyId: ctx.activeCompanyId, ...input });
+    const name = await companyName(db, ctx.activeCompanyId);
+    return {
+      csvContent: stockAsOfToCsv(data, name),
+      filename: `rimanenze-${name.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "")}-${input.asOfDate}.csv`,
+    };
+  }),
+});
+
 // ============= COMBINED ROUTER =============
 
 export const reportsRouter = router({
   warehouse: warehouseRouter,
+  stockAsOf: stockAsOfRouter,
   sales: salesRouter,
   marketplace: marketplaceRouter,
   promozioni: promozioniRouter,

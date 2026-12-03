@@ -51,6 +51,7 @@ import {
   Warehouse,
   Download,
   Sparkles,
+  CalendarClock,
 } from "lucide-react";
 import { CSSProperties, useEffect, useRef, useState } from "react";
 import {
@@ -91,6 +92,7 @@ const baseMenuItems: MenuItem[] = [
     path: "/reports",
     children: [
       { icon: Warehouse, label: "Magazzino", path: "/reports/warehouse" },
+      { icon: CalendarClock, label: "Rimanenze alla data", path: "/reports/rimanenze" },
       { icon: TrendingUp, label: "Vendite & Ordini", path: "/reports/sales" },
       { icon: ShoppingBag, label: "Marketplace", path: "/reports/marketplace" },
       { icon: Gift, label: "Promozioni", path: "/reports/promozioni" },
