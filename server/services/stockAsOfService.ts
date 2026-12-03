@@ -75,16 +75,29 @@ function movementsAfterCte(input: Required<StockAsOfInput>) {
         )
     ),
     after_mv AS (SELECT * FROM mv WHERE eff_day > ${input.asOfDate}::date),
+    after_cat AS (
+      SELECT *,
+        CASE
+          WHEN type IN ('RECEIPT_FROM_PRODUCER') THEN 'carichi'
+          WHEN "sourceDocumentType" = 'order_transfer' THEN 'consegne'
+          WHEN "sourceDocumentType" ILIKE '%cancellation%' OR "sourceDocumentType" ILIKE '%reversal%' THEN 'storni'
+          WHEN type IN ('IN', 'OUT') OR "sourceDocumentType" ILIKE '%intercompany%' OR ("fromLocationId" IS NULL) <> ("toLocationId" IS NULL) AND type = 'TRANSFER' THEN 'travasi'
+          WHEN type IN ('SHOPIFY_EXIT', 'AMAZON_EXIT', 'MARKETPLACE_RETURN') THEN 'marketplace'
+          WHEN type IN ('ADJUSTMENT', 'EXPIRY_WRITE_OFF') THEN 'rettifiche'
+          ELSE 'altro'
+        END AS category
+      FROM after_mv
+    ),
     deltas AS (
-      SELECT "batchId" AS batch_id, "toLocationId" AS location_id, quantity AS delta
-        FROM after_mv WHERE "toLocationId" IN (SELECT id FROM wh)
+      SELECT "batchId" AS batch_id, "toLocationId" AS location_id, quantity AS delta, category
+        FROM after_cat WHERE "toLocationId" IN (SELECT id FROM wh)
       UNION ALL
-      SELECT "batchId", "fromLocationId", -quantity
-        FROM after_mv WHERE "fromLocationId" IN (SELECT id FROM wh)
+      SELECT "batchId", "fromLocationId", -quantity, category
+        FROM after_cat WHERE "fromLocationId" IN (SELECT id FROM wh)
       UNION ALL
       SELECT "batchId", (SELECT id FROM main_wh),
-             COALESCE("newQuantity" - "previousQuantity", 0)
-        FROM after_mv
+             COALESCE("newQuantity" - "previousQuantity", 0), category
+        FROM after_cat
        WHERE type = 'ADJUSTMENT' AND "fromLocationId" IS NULL AND "toLocationId" IS NULL
     ),
     delta_sum AS (
@@ -99,7 +112,7 @@ export async function getStockAsOf(db: Database, rawInput: StockAsOfInput) {
   const lines = rows<{
     locationId: string; locationName: string; batchId: string; batchNumber: string; expirationDate: string;
     productId: string; sku: string; productName: string; currentQty: number; deltaAfter: number;
-    qtyAsOf: number; costPrice: string; valueAsOf: string;
+    qtyAsOf: number; costPrice: string; costSource: "lotto" | "anagrafica" | "mancante"; valueAsOf: string;
   }>(await db.execute(sql`
     WITH ${movementsAfterCte(input)},
     cur AS (
@@ -117,8 +130,9 @@ export async function getStockAsOf(db: Database, rawInput: StockAsOfInput) {
       COALESCE(c.quantity, 0)::int AS "currentQty",
       COALESCE(d.delta, 0)::int AS "deltaAfter",
       (COALESCE(c.quantity, 0) - COALESCE(d.delta, 0))::int AS "qtyAsOf",
-      pb."costPrice"::text AS "costPrice",
-      ROUND((COALESCE(c.quantity, 0) - COALESCE(d.delta, 0)) * pb."costPrice", 2)::text AS "valueAsOf"
+      (CASE WHEN pb."costPrice" > 0 THEN pb."costPrice" ELSE p."costPrice" END)::text AS "costPrice",
+      CASE WHEN pb."costPrice" > 0 THEN 'lotto' WHEN p."costPrice" > 0 THEN 'anagrafica' ELSE 'mancante' END AS "costSource",
+      ROUND((COALESCE(c.quantity, 0) - COALESCE(d.delta, 0)) * (CASE WHEN pb."costPrice" > 0 THEN pb."costPrice" ELSE p."costPrice" END), 2)::text AS "valueAsOf"
     FROM keys k
     JOIN wh w ON w.id = k.location_id
     JOIN "productBatches" pb ON pb.id = k.batch_id
@@ -140,12 +154,13 @@ export async function getStockAsOf(db: Database, rawInput: StockAsOfInput) {
       o."createdAt"::text AS "orderCreatedAt",
       MIN(mv."timestamp")::text AS "registeredAt",
       SUM(mv.quantity)::int AS pieces,
-      ROUND(SUM(mv.quantity * pb."costPrice"), 2)::text AS value,
+      ROUND(SUM(mv.quantity * (CASE WHEN pb."costPrice" > 0 THEN pb."costPrice" ELSE p."costPrice" END)), 2)::text AS value,
       bool_or(mv.eff_day <= ${input.asOfDate}::date) AS "markedDelivered"
     FROM mv
     JOIN orders o ON o.id::text = mv."sourceDocument"
     LEFT JOIN retailers r ON r.id = o."retailerId"
     JOIN "productBatches" pb ON pb.id = mv."batchId"
+    JOIN products p ON p.id = pb."productId"
     WHERE mv."sourceDocumentType" = 'order_transfer'
       AND mv."fromLocationId" IN (SELECT id FROM wh)
       AND o."createdAt" < ((${input.asOfDate}::date + 1)::timestamp AT TIME ZONE 'Europe/Rome')
@@ -170,7 +185,7 @@ export async function getStockAsOf(db: Database, rawInput: StockAsOfInput) {
          WHEN mv."toLocationId" IN (SELECT id FROM wh) THEN mv.quantity
          WHEN mv."fromLocationId" IN (SELECT id FROM wh) THEN -mv.quantity
          ELSE COALESCE(mv."newQuantity" - mv."previousQuantity", 0)
-       END) * pb."costPrice", 2)::text AS value,
+       END) * (CASE WHEN pb."costPrice" > 0 THEN pb."costPrice" ELSE p."costPrice" END), 2)::text AS value,
       mv."adjustmentReason" AS reason, mv.notes,
       (mv."fromLocationId" IS NULL AND mv."toLocationId" IS NULL) AS "locationInferred"
     FROM after_mv mv
@@ -216,16 +231,38 @@ export async function getStockAsOf(db: Database, rawInput: StockAsOfInput) {
     ORDER BY s.name
   `));
 
+  // Ponte "oggi → data": cosa è entrato/uscito dai magazzini dopo la data, per categoria
+  const bridge = rows<{ category: string; pieces: number; value: string }>(await db.execute(sql`
+    WITH ${movementsAfterCte(input)}
+    SELECT d.category, SUM(d.delta)::int AS pieces, ROUND(SUM(d.delta * (CASE WHEN pb."costPrice" > 0 THEN pb."costPrice" ELSE p."costPrice" END)), 2)::text AS value
+    FROM deltas d
+    JOIN "productBatches" pb ON pb.id = d.batch_id
+    JOIN products p ON p.id = pb."productId"
+    GROUP BY d.category
+    ORDER BY d.category
+  `));
+  const [today] = rows<{ pieces: number; value: string }>(await db.execute(sql`
+    WITH ${movementsAfterCte(input)}
+    SELECT COALESCE(SUM(ib.quantity), 0)::int AS pieces, ROUND(COALESCE(SUM(ib.quantity * (CASE WHEN pb."costPrice" > 0 THEN pb."costPrice" ELSE p."costPrice" END)), 0), 2)::text AS value
+    FROM "inventoryByBatch" ib
+    JOIN "productBatches" pb ON pb.id = ib."batchId"
+    JOIN products p ON p.id = pb."productId"
+    WHERE ib."locationId" IN (SELECT id FROM wh)
+  `));
+
   const toCents = (v: string) => Math.round(Number(v) * 100);
   const totalPieces = lines.reduce((a, l) => a + Number(l.qtyAsOf), 0);
   const totalValue = (lines.reduce((a, l) => a + toCents(l.valueAsOf), 0) / 100).toFixed(2);
   const negativeLines = lines.filter((l) => Number(l.qtyAsOf) < 0).length;
-  const zeroCostLines = lines.filter((l) => Number(l.qtyAsOf) > 0 && Number(l.costPrice) === 0).length;
+  const zeroCostLines = lines.filter((l) => Number(l.qtyAsOf) > 0 && l.costSource === "mancante").length;
+  const productCostLines = lines.filter((l) => Number(l.qtyAsOf) > 0 && l.costSource === "anagrafica").length;
 
   return {
     asOfDate: input.asOfDate,
     lines: lines.map((l) => ({ ...l, currentQty: Number(l.currentQty), deltaAfter: Number(l.deltaAfter), qtyAsOf: Number(l.qtyAsOf) })),
-    totals: { pieces: totalPieces, value: totalValue, negativeLines, zeroCostLines },
+    totals: { pieces: totalPieces, value: totalValue, negativeLines, zeroCostLines, productCostLines },
+    today: { pieces: Number(today?.pieces ?? 0), value: today?.value ?? "0.00" },
+    bridge: bridge.map((b) => ({ category: b.category, pieces: Number(b.pieces), value: b.value })),
     reliability: { lateDeliveries, adjustmentsAfter, exceptionsNoMovement, marketplaceNotUnloaded },
   };
 }
@@ -240,11 +277,11 @@ export function stockAsOfToCsv(data: Awaited<ReturnType<typeof getStockAsOf>>, c
   const out = [
     `Rimanenze di magazzino al ${data.asOfDate.split("-").reverse().join("/")} — ${companyName}`,
     "",
-    ["Magazzino", "SKU", "Prodotto", "Lotto", "Scadenza", "Pezzi", "Costo unitario (IVA escl.)", "Valore (IVA escl.)"].join(";"),
+    ["Magazzino", "SKU", "Prodotto", "Lotto", "Scadenza", "Pezzi", "Costo unitario (IVA escl.)", "Origine costo", "Valore (IVA escl.)"].join(";"),
     ...data.lines.map((l) =>
-      [l.locationName, l.sku, l.productName, l.batchNumber, l.expirationDate, l.qtyAsOf, num(l.costPrice, 4), num(l.valueAsOf)].map(esc).join(";"),
+      [l.locationName, l.sku, l.productName, l.batchNumber, l.expirationDate, l.qtyAsOf, num(l.costPrice, 4), l.costSource, num(l.valueAsOf)].map(esc).join(";"),
     ),
-    ["", "", "TOTALE", "", "", data.totals.pieces, "", num(data.totals.value)].map(esc).join(";"),
+    ["", "", "TOTALE", "", "", data.totals.pieces, "", "", num(data.totals.value)].map(esc).join(";"),
   ];
   return out.join("\r\n"); // il BOM lo aggiunge downloadCsv lato client
 }

@@ -14,6 +14,16 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { AlertTriangle, CalendarClock, Download, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 
+const BRIDGE_LABEL: Record<string, string> = {
+  carichi: "Carichi da fornitori (DDT)",
+  consegne: "Consegne a rivenditori",
+  storni: "Storni di ordini annullati",
+  travasi: "Travasi tra E-Keto e SoKeto",
+  marketplace: "Vendite Shopify/Amazon",
+  rettifiche: "Rettifiche e smaltimenti",
+  altro: "Altri movimenti",
+};
+
 const dateIt = (iso: string) => {
   const d = iso.length === 10 ? new Date(`${iso}T12:00:00`) : new Date(iso);
   return d.toLocaleDateString("it-IT");
@@ -100,6 +110,32 @@ export default function StockAsOfReport() {
                 <CardContent className="text-xs text-muted-foreground">Vedi sotto prima di consegnare il dato.</CardContent>
               </Card>
             </div>
+
+            <Card>
+              <CardHeader className="pb-3">
+                <CardTitle className="text-lg">Da oggi al {dateIt(data.asOfDate)}</CardTitle>
+                <CardDescription>Come si passa dalla giacenza di oggi a quella alla data: si tolgono le entrate e si rimettono le uscite avvenute dopo.</CardDescription>
+              </CardHeader>
+              <CardContent className="overflow-x-auto">
+                <Table>
+                  <TableHeader><TableRow><TableHead>Voce</TableHead><TableHead className="text-right">Pezzi</TableHead><TableHead className="text-right">Valore</TableHead></TableRow></TableHeader>
+                  <TableBody>
+                    <TableRow className="font-medium"><TableCell>Giacenza oggi</TableCell><TableCell className="text-right">{formatNum(data.today.pieces)}</TableCell><TableCell className="text-right">{formatEur(Number(data.today.value))}</TableCell></TableRow>
+                    {data.bridge.map((b) => (
+                      <TableRow key={b.category}>
+                        <TableCell>{BRIDGE_LABEL[b.category] ?? b.category} dopo la data</TableCell>
+                        <TableCell className="text-right">{b.pieces > 0 ? "−" : "+"}{formatNum(Math.abs(b.pieces))}</TableCell>
+                        <TableCell className="text-right">{Number(b.value) > 0 ? "−" : "+"}{formatEur(Math.abs(Number(b.value)))}</TableCell>
+                      </TableRow>
+                    ))}
+                    <TableRow className="font-semibold"><TableCell>Giacenza al {dateIt(data.asOfDate)}</TableCell><TableCell className="text-right">{formatNum(data.totals.pieces)}</TableCell><TableCell className="text-right">{formatEur(Number(data.totals.value))}</TableCell></TableRow>
+                  </TableBody>
+                </Table>
+                {data.totals.productCostLines > 0 && (
+                  <p className="mt-2 text-xs text-muted-foreground">{data.totals.productCostLines} lotti non hanno un costo proprio: sono valorizzati con il costo dell'anagrafica prodotto.</p>
+                )}
+              </CardContent>
+            </Card>
 
             {rel && rel.lateDeliveries.length > 0 && (
               <Card className="border-amber-300">
@@ -230,7 +266,7 @@ export default function StockAsOfReport() {
                           <TableCell>{l.locationName}</TableCell>
                           <TableCell className={`text-right ${l.qtyAsOf < 0 ? "text-red-600" : ""}`}>{formatNum(l.qtyAsOf)}</TableCell>
                           <TableCell className="text-right text-muted-foreground">{formatNum(l.currentQty)}</TableCell>
-                          <TableCell className="text-right">{Number(l.costPrice) > 0 ? formatEur(Number(l.costPrice)) : <Badge variant="outline">senza costo</Badge>}</TableCell>
+                          <TableCell className="text-right">{l.costSource === "mancante" ? <Badge variant="outline">senza costo</Badge> : <>{formatEur(Number(l.costPrice))}{l.costSource === "anagrafica" && <span className="ml-1 text-xs text-muted-foreground" title="Costo da anagrafica prodotto">*</span>}</>}</TableCell>
                           <TableCell className="text-right">{formatEur(Number(l.valueAsOf))}</TableCell>
                         </TableRow>
                       ))}

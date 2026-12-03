@@ -94,6 +94,18 @@ async function main() {
   const shop = r1.reliability.marketplaceNotUnloaded.find((m) => m.storeName === "Shopify test");
   assert(shop && shop.orders === 1 && shop.pieces === 2, "Ordine Shopify non scaricato segnalato");
 
+  // Ponte oggi → data: oggi 100 pz; carichi dopo +10, consegne −3, rettifiche −2 → 95
+  const br = Object.fromEntries(r1.bridge.map((b) => [b.category, b.pieces]));
+  assert(br.carichi === 10 && br.consegne === -3 && br.rettifiche === -2, `Ponte errato: ${JSON.stringify(r1.bridge)}`);
+  assert(r1.today.pieces - r1.bridge.reduce((a, b) => a + b.pieces, 0) === r1.totals.pieces, "Il ponte quadra con il totale");
+  // Lotto senza costo → costo da anagrafica prodotto
+  await sql`UPDATE "productBatches" SET "costPrice" = 0 WHERE id = ${B}`;
+  await sql`UPDATE products SET "costPrice" = 1.2000 WHERE id = ${productId}`;
+  const rc = await getStockAsOf(db, { companyId: id.originCompany, asOfDate: ASOF });
+  const lc = rc.lines.find((l) => l.batchId === B && l.locationId === id.originCentral)!;
+  assert(lc.costSource === "anagrafica" && lc.valueAsOf === "114.00", `Costo da anagrafica atteso 114,00, trovato ${lc.costSource} ${lc.valueAsOf}`);
+  await sql`UPDATE "productBatches" SET "costPrice" = 2.5000 WHERE id = ${B}`;
+
   // Spuntando la consegna come avvenuta entro la data: 92
   const r2 = await getStockAsOf(db, { companyId: id.originCompany, asOfDate: ASOF, deliveredByDateOrderIds: [order.id] });
   const line2 = r2.lines.find((l) => l.batchId === B && l.locationId === id.originCentral)!;
@@ -112,7 +124,7 @@ async function main() {
   assert(!rs.lines.some((l) => l.batchId === B), "Isolamento tra società");
 
   const csv = stockAsOfToCsv(r1, "E-Keto Food Srls");
-  assert(csv.startsWith("Rimanenze di magazzino al 30/09/2026") && csv.includes(";95;2,5000;237,50"), "CSV per il commercialista");
+  assert(csv.startsWith("Rimanenze di magazzino al 30/09/2026") && csv.includes(";95;2,5000;lotto;237,50"), "CSV per il commercialista");
 
   // Pulizia
   await sql`DELETE FROM "stockMovements" WHERE "batchId" = ${B}`;
